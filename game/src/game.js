@@ -1,8 +1,8 @@
 // Aurora Hammer Curling: match flow, input and the main loop.
 // You skip the red stones against a rival skip over four ends; the hammer
 // (last stone) passes to the team that did not score.
-import { HOUSE, SHEET, STONES_PER_END, THROW, TOTAL_ENDS, VIEW, clamp, otherTeam } from './config.js';
-import { anyMoving, launchStone, makeStone, previewPath, scoreEnd, stepStones, stoneSpeed } from './physics.js';
+import { HOUSE, SHEET, STONES_PER_END, THROW, TOTAL_ENDS, VIEW, clamp, distance, otherTeam } from './config.js';
+import { anyMoving, inHouse, launchStone, liveStones, makeStone, previewPath, scoreEnd, stepStones, stoneSpeed } from './physics.js';
 import { planRivalShot } from './ai.js';
 import { RinkAudio } from './audio.js';
 import { drawScene } from './render.js';
@@ -20,6 +20,7 @@ const game = {
   message: 'Welcome to Aurora Curling Club',
   hint: 'Mouse aims · hold & release sets weight · Q / E turn · hold Space to sweep',
   banner: null, lastEndResult: null, rivalPlan: null, rivalTimer: 0,
+  endScores: [], shotCall: null, confetti: [],
   frozen: false, mouse: { x: 900, y: SHEET.centerY, down: false, speed: 0 },
   keys: new Set(),
 };
@@ -31,6 +32,8 @@ function turnOrder() {
 
 function startMatch() {
   game.score = { player: 0, rival: 0 };
+  game.endScores = [];
+  game.confetti = [];
   game.end = 1;
   game.hammer = Math.random() < 0.5 ? 'player' : 'rival';
   startEnd();
@@ -46,12 +49,45 @@ function startEnd() {
   beginTurn();
 }
 
+// The skip reads the house and calls the shot: draw, guard, freeze or
+// take-out, based on who holds shot rock and how many stones remain.
+function skipCall(team) {
+  const counted = liveStones(game.stones)
+    .filter((s) => inHouse(s) && s !== game.activeStone)
+    .sort((a, b) => distance(a.x, a.y, HOUSE.x, HOUSE.y) - distance(b.x, b.y, HOUSE.x, HOUSE.y));
+  const guards = liveStones(game.stones)
+    .filter((s) => s.x > SHEET.hogX && s.x < HOUSE.x - HOUSE.rings[0] && Math.abs(s.y - HOUSE.y) < 70);
+  const lastStone = game.stonesLeft[team] === 1;
+  if (!counted.length) {
+    return guards.length ? 'DRAW AROUND THE GUARD' : 'DRAW TO THE BUTTON';
+  }
+  const holder = counted[0].team;
+  if (holder === team) {
+    return lastStone ? 'FREEZE ON SHOT ROCK' : 'GUARD THE SHOT ROCK';
+  }
+  return lastStone ? 'TAKE OUT SHOT ROCK!' : 'HIT AND ROLL TO THE BUTTON';
+}
+
+function celebrate(count = 130) {
+  const colors = ['#f2b234', '#7fe3f2', '#ff8a7a', '#57c785', '#ffffff', '#c084fc'];
+  for (let i = 0; i < count; i++) {
+    game.confetti.push({
+      x: 340 + Math.random() * 600, y: 120 + Math.random() * 120,
+      vx: (Math.random() - 0.5) * 190, vy: 40 + Math.random() * 170,
+      r: 3.5 + Math.random() * 4.5, rot: Math.random() * Math.PI,
+      vr: (Math.random() - 0.5) * 9, life: 1.6 + Math.random() * 1.4,
+      color: colors[i % colors.length],
+    });
+  }
+}
+
 function beginTurn() {
   game.turnTeam = turnOrder()[game.turnIndex];
   game.activeStone = makeStone(game.turnTeam, SHEET.hackX, SHEET.centerY);
   game.stones.push(game.activeStone);
   game.sweeping = false;
   game.brushTrail = [];
+  game.shotCall = skipCall(game.turnTeam);
   if (game.turnTeam === 'player') {
     game.state = 'aim';
     game.power = 0.5; game.angle = 0;
@@ -88,6 +124,8 @@ function finishTurn() {
   if (game.turnIndex < STONES_PER_END * 2) { beginTurn(); return; }
   const result = scoreEnd(game.stones);
   game.lastEndResult = result;
+  game.endScores.push(result);
+  if (result.team === 'player') celebrate(result.points >= 3 ? 190 : 120);
   if (result.team) {
     game.score[result.team] += result.points;
     game.hammer = otherTeam(result.team);
@@ -96,6 +134,7 @@ function finishTurn() {
   game.end++;
   game.activeStone = null;
   if (game.end > TOTAL_ENDS) {
+    if (game.score.player > game.score.rival) celebrate(260);
     game.state = 'matchEnd';
     game.message = 'Match complete';
     game.hint = 'Press R or click for a rematch';
@@ -143,11 +182,16 @@ function updateSweeping(dt) {
 }
 
 function update(dt) {
+  if (game.frozen) return; // screenshot scenes hold their moment
   if (game.banner) {
     game.banner.life -= dt;
     if (game.banner.life <= 0) game.banner = null;
   }
-  if (game.frozen) return;
+  for (const p of game.confetti) {
+    p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 130 * dt;
+    p.rot += p.vr * dt; p.life -= dt * 0.55;
+  }
+  game.confetti = game.confetti.filter((p) => p.life > 0 && p.y < VIEW.height + 30);
   if (game.state === 'aim' || game.state === 'charge') {
     if (game.state === 'charge') {
       game.power += game.chargeDir * dt * 0.85;
@@ -273,22 +317,27 @@ function setupShot(name) {
     game.state = 'sliding'; game.end = 3; game.hammer = 'player';
     game.score = { player: 5, rival: 4 };
     game.stonesLeft = { player: 1, rival: 0 };
+    game.endScores = [{ team: 'player', points: 2 }, { team: 'rival', points: 2 }];
+    game.shotCall = 'DRAW TO THE BUTTON!';
     placeStone('rival', HOUSE.x - 18, HOUSE.y + 30, 2.1);
-    placeStone('player', HOUSE.x + 34, HOUSE.y - 44, 0.4);
-    placeStone('rival', HOUSE.x - 74, HOUSE.y - 62, 1.2);
-    placeStone('player', HOUSE.x - 118, HOUSE.y + 66, 2.8);
-    placeStone('rival', 856, 300, 0.9);
-    placeStone('player', 812, 452, 1.7);
-    const active = placeStone('player', 742, 336, 0.2);
+    placeStone('player', HOUSE.x + 40, HOUSE.y - 48, 0.4);
+    placeStone('rival', HOUSE.x - 80, HOUSE.y - 66, 1.2);
+    placeStone('player', HOUSE.x - 124, HOUSE.y + 70, 2.8);
+    placeStone('rival', HOUSE.x + 86, HOUSE.y + 66, 1.9);
+    placeStone('player', HOUSE.x - 52, HOUSE.y - 104, 0.8);
+    placeStone('rival', 856, 292, 0.9);
+    placeStone('player', 806, 458, 1.7);
+    placeStone('rival', 700, 470, 2.4);
+    const active = placeStone('player', 758, 332, 0.2);
     active.moving = true; active.vx = 215; active.vy = 16; active.spin = 1;
     game.activeStone = active; game.turnTeam = 'player'; game.sweeping = true;
     for (let i = 0; i < 46; i++) {
       const t = i / 45;
-      game.brushTrail.push({ x: 470 + t * 306, y: 392 - Math.sin(t * 2.4) * 34 - t * 22 });
+      game.brushTrail.push({ x: 462 + t * 330, y: 398 - Math.sin(t * 2.4) * 38 - t * 30 });
     }
     for (let i = 0; i < 42; i++) {
       game.particles.push({
-        x: 742 + (Math.random() - 0.2) * 90, y: 336 + (Math.random() - 0.5) * 64,
+        x: 758 + (Math.random() - 0.2) * 100, y: 332 + (Math.random() - 0.5) * 72,
         vx: 0, vy: 0, r: 1.6 + Math.random() * 2.8, life: 0.45 + Math.random() * 0.5,
       });
     }
@@ -297,13 +346,15 @@ function setupShot(name) {
   } else if (name === 'aim') {
     game.state = 'aim'; game.end = 2; game.hammer = 'rival';
     game.score = { player: 2, rival: 3 };
+    game.endScores = [{ team: 'rival', points: 3 }];
+    game.shotCall = 'DRAW AROUND THE GUARD';
     game.stonesLeft = { player: 3, rival: 3 };
     placeStone('rival', HOUSE.x - 26, HOUSE.y - 18, 1.9);
     placeStone('player', HOUSE.x + 52, HOUSE.y + 58, 0.3);
     placeStone('rival', 848, 318, 2.6);
     placeStone('player', 806, 438, 1.1);
     game.activeStone = placeStone('player', SHEET.hackX, SHEET.centerY, 0.5);
-    game.turnTeam = 'player'; game.power = 0.33; game.spin = -1; game.angle = 0.038;
+    game.turnTeam = 'player'; game.power = 0.295; game.spin = -1; game.angle = 0.012;
     const speed = THROW.minSpeed + game.power * (THROW.maxSpeed - THROW.minSpeed);
     game.preview = previewPath(game.angle, speed, game.spin);
     game.message = 'Your stone: draw around the guard to the button';
@@ -311,18 +362,29 @@ function setupShot(name) {
   } else if (name === 'takeout') {
     game.state = 'sliding'; game.end = 4; game.hammer = 'rival';
     game.score = { player: 6, rival: 6 };
+    game.endScores = [{ team: 'player', points: 3 }, { team: 'rival', points: 4 }, { team: 'player', points: 1 }];
+    game.shotCall = 'TAKE OUT SHOT ROCK!';
     game.stonesLeft = { player: 0, rival: 1 };
     placeStone('player', HOUSE.x + 96, HOUSE.y + 88, 2.4);
     placeStone('rival', HOUSE.x - 40, HOUSE.y + 52, 0.8);
     placeStone('player', HOUSE.x - 128, HOUSE.y - 84, 1.5);
-    const active = placeStone('rival', 952, 356, 2.9);
+    placeStone('player', HOUSE.x - 16, HOUSE.y - 34, 0.4);
+    placeStone('rival', 838, 468, 1.8);
+    placeStone('player', 782, 292, 2.6);
+    const active = placeStone('rival', 902, 348, 2.9);
     active.moving = true; active.vx = 330; active.vy = 26; active.spin = -1;
     game.activeStone = active; game.turnTeam = 'rival'; game.sweeping = true;
     for (let i = 0; i < 40; i++) {
       const t = i / 39;
-      game.brushTrail.push({ x: 640 + t * 346, y: 402 - t * 48 + Math.sin(t * 3) * 12 });
+      game.brushTrail.push({ x: 560 + t * 372, y: 410 - t * 64 + Math.sin(t * 3) * 12 });
     }
-    showBanner('Rival calls the take-out!');
+    for (let i = 0; i < 36; i++) {
+      game.particles.push({
+        x: 902 + (Math.random() - 0.3) * 90, y: 348 + (Math.random() - 0.5) * 66,
+        vx: 0, vy: 0, r: 1.6 + Math.random() * 2.8, life: 0.45 + Math.random() * 0.5,
+      });
+    }
+    showBanner('💥 Rival calls the take-out!');
     game.message = 'Final end, all square — the take-out decides it';
     game.hint = 'Take-outs and draws are both worth playing: weight is everything';
   } else if (name === 'score') {
@@ -330,6 +392,12 @@ function setupShot(name) {
     game.score = { player: 7, rival: 5 };
     game.stonesLeft = { player: 0, rival: 0 };
     game.lastEndResult = { team: 'player', points: 2 };
+    game.endScores = [
+      { team: 'player', points: 3 }, { team: 'rival', points: 4 }, { team: 'player', points: 2 },
+    ];
+    game.shotCall = 'FREEZE ON SHOT ROCK';
+    celebrate(170);
+    for (const p of game.confetti) { p.y = 130 + Math.random() * 430; p.life = 2.5; }
     placeStone('player', HOUSE.x - 12, HOUSE.y + 14, 0.7);
     placeStone('player', HOUSE.x + 44, HOUSE.y - 38, 2.2);
     placeStone('rival', HOUSE.x - 66, HOUSE.y - 54, 1.4);

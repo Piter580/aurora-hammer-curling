@@ -1,9 +1,14 @@
 # Aurora Hammer Curling
 
-A complete curling game in the browser: four ends against a rival skip,
-six stones each per end, hammer (last-stone) advantage, draws, guards and
-take-outs, sweeping that visibly bends the line and adds distance, and
-end-by-end scoring by closest stone to the button.
+A complete curling game in the browser, under the northern lights: four
+ends against a rival skip, six stones each per end, hammer (last-stone)
+advantage, draws, guards, freezes and take-outs, sweeping that visibly
+bends the line and adds distance, and end-by-end scoring by closest stone
+to the button. A broadcast scoreboard tracks the end, hammer, stones in
+hand and the per-end score table; the skip calls every shot (draw, guard,
+freeze, take-out) from the state of the house, the shot rock wears a gold
+halo, the aim preview shows the curl line and distance from the button,
+and big ends are celebrated with confetti over the aurora arena.
 
 ## Play
 

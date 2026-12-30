@@ -10,7 +10,7 @@ export const SHEET = {
 
 export const HOUSE = { x: 1036, y: 380, rings: [122, 82, 42, 15] };
 
-export const STONE_RADIUS = 16;
+export const STONE_RADIUS = 18;
 export const STONES_PER_END = 6;
 export const TOTAL_ENDS = 4;
 
