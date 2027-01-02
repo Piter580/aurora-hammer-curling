@@ -29,6 +29,23 @@ export const THROW = {
   stopSpeed: 4,
 };
 
+// Northern Lights Classic tournament ladder: beat each skip to advance.
+// `skill` scales the rival's aiming error (1 = metronome, 0 = club night).
+export const OPPONENTS = [
+  { name: 'NIA', title: 'ROOKIE', stage: 'QUARTER-FINAL', skill: 0.45, color: '#0e9db5' },
+  { name: 'BJÖRN', title: 'PRO SKIP', stage: 'SEMI-FINAL', skill: 0.72, color: '#7c5cd6' },
+  { name: 'AURORA', title: 'CHAMPION', stage: 'GRAND FINAL', skill: 0.92, color: '#e8a812' },
+];
+
+// Ice changes every end, like a real sheet: keen ice runs long and curls
+// hard, heavy ice dies early. friction/curl multiply the base tuning.
+export const ICE_PRESETS = [
+  { label: 'KEEN ICE', note: 'runs long · big curl', friction: 0.90, curl: 1.22 },
+  { label: 'TRUE ICE', note: 'honest weight · honest line', friction: 1.0, curl: 1.0 },
+  { label: 'HEAVY ICE', note: 'dies early · straightens', friction: 1.13, curl: 0.78 },
+  { label: 'SWINGY ICE', note: 'normal pace · wild curl', friction: 0.97, curl: 1.42 },
+];
+
 export const otherTeam = (team) => (team === 'player' ? 'rival' : 'player');
 export const clamp = (value, lo, hi) => Math.max(lo, Math.min(hi, value));
 export const distance = (ax, ay, bx, by) => Math.hypot(ax - bx, ay - by);

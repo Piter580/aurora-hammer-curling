@@ -1,6 +1,6 @@
 // All drawing: aurora arena, glossy ice sheet, house, granite stones,
 // brooms, broadcast scoreboard, skip's-call bar and celebration overlays.
-import { HOUSE, SHEET, STONE_RADIUS, STONES_PER_END, TEAMS, TOTAL_ENDS, VIEW, distance } from './config.js';
+import { HOUSE, OPPONENTS, SHEET, STONE_RADIUS, STONES_PER_END, TEAMS, TOTAL_ENDS, VIEW, distance } from './config.js';
 import { inHouse, liveStones } from './physics.js';
 
 const FONT = '"Segoe UI", system-ui, sans-serif';
@@ -29,15 +29,21 @@ export function drawScene(ctx, game, now) {
   drawArena(ctx, now);
   drawSheet(ctx, now);
   drawHouse(ctx, now);
-  drawBrushTrail(ctx, game);
-  if (game.state === 'aim' || game.state === 'charge') drawAimPreview(ctx, game, now);
-  drawShotRock(ctx, game, now);
-  for (const stone of liveStones(game.stones)) drawStone(ctx, stone, game);
-  if (game.activeStone && game.activeStone.moving) drawSweepers(ctx, game, now);
+  if (game.state === 'replay' && game.replay) {
+    drawReplayFrame(ctx, game, now);
+  } else {
+    drawBrushTrail(ctx, game);
+    if (game.state === 'aim' || game.state === 'charge') drawAimPreview(ctx, game, now);
+    drawShotRock(ctx, game, now);
+    for (const stone of liveStones(game.stones)) drawStone(ctx, stone, game);
+    if (game.activeStone && game.activeStone.moving) drawSweepers(ctx, game, now);
+  }
   drawScoreboard(ctx, game, now);
   drawBottomBar(ctx, game, now);
+  if (game.state === 'replay' && game.replay) drawReplayBar(ctx, game);
+  if (game.toast) drawToast(ctx, game.toast);
   if (game.banner) drawBanner(ctx, game.banner);
-  if (game.state === 'title') drawTitle(ctx, now);
+  if (game.state === 'title') drawTitle(ctx, game, now);
   if (game.state === 'endSummary') drawEndSummary(ctx, game);
   if (game.state === 'matchEnd') drawMatchEnd(ctx, game);
   drawConfetti(ctx, game);
@@ -215,6 +221,69 @@ function drawShotRock(ctx, game, now) {
   roundRect(ctx, best.x - 44, best.y - STONE_RADIUS - 34, 88, 21, 10); ctx.fill();
   ctx.fillStyle = '#3a2a05'; ctx.font = `900 12px ${FONT}`; ctx.textAlign = 'center';
   ctx.fillText('★ SHOT ROCK', best.x, best.y - STONE_RADIUS - 19);
+  ctx.restore();
+}
+
+// ---- Slow-motion replay -----------------------------------------------------
+function replayFrame(game) {
+  const frames = game.replay.frames;
+  return frames[Math.max(0, Math.min(frames.length - 1, Math.floor(game.replay.t)))];
+}
+function drawReplayFrame(ctx, game, now) {
+  const frame = replayFrame(game);
+  const ghost = { ...game, brushTrail: frame.trail, particles: [] };
+  drawBrushTrail(ctx, ghost);
+  for (const s of frame.stones) {
+    drawStone(ctx, s, s.active ? { activeStone: s } : null);
+  }
+  const active = frame.stones.find((s) => s.active);
+  if (active && active.moving) {
+    drawSweepers(ctx, { activeStone: active, sweeping: frame.sweeping }, now);
+  }
+  // Letterbox bars sell the broadcast replay.
+  ctx.fillStyle = 'rgba(2,8,18,0.88)';
+  ctx.fillRect(0, 128, VIEW.width, 16);
+  ctx.fillRect(0, 614, VIEW.width, 16);
+}
+function drawReplayBar(ctx, game) {
+  const frames = game.replay.frames;
+  const progress = Math.min(1, game.replay.t / Math.max(1, frames.length - 1));
+  const x = 340, y = 596, w = 600;
+  ctx.save();
+  ctx.fillStyle = 'rgba(6,20,40,0.92)';
+  roundRect(ctx, x - 18, y - 34, w + 36, 52, 14); ctx.fill();
+  ctx.strokeStyle = '#f2b234'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.fillStyle = '#f2b234'; ctx.font = `900 16px ${FONT}`; ctx.textAlign = 'left';
+  ctx.fillText(`🎬 SLOW-MO REPLAY ×0.28${game.replay.call ? ' · ' + game.replay.call : ''}`, x, y - 12);
+  ctx.fillStyle = 'rgba(255,255,255,0.2)';
+  roundRect(ctx, x, y, w, 9, 5); ctx.fill();
+  ctx.fillStyle = '#f2b234';
+  roundRect(ctx, x, y, Math.max(10, w * progress), 9, 5); ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath(); ctx.arc(x + w * progress, y + 4.5, 9, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+
+// Achievement badge toast, sliding in under the scoreboard.
+function drawToast(ctx, toast) {
+  const slide = Math.min(1, (3.4 - toast.life) * 4, toast.life * 2);
+  const x = VIEW.width - 356 + (1 - slide) * 380, y = 140;
+  ctx.save();
+  ctx.globalAlpha = Math.min(1, slide + 0.2);
+  const g = ctx.createLinearGradient(x, y, x + 330, y + 74);
+  g.addColorStop(0, 'rgba(58,42,5,0.96)'); g.addColorStop(1, 'rgba(20,32,54,0.96)');
+  ctx.fillStyle = g;
+  roundRect(ctx, x, y, 330, 74, 16); ctx.fill();
+  ctx.strokeStyle = '#f2b234'; ctx.lineWidth = 2.6; ctx.stroke();
+  ctx.font = '34px sans-serif'; ctx.textAlign = 'center';
+  ctx.fillText(toast.icon, x + 42, y + 50);
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#f2b234'; ctx.font = `900 12px ${FONT}`;
+  ctx.fillText('★ ACHIEVEMENT UNLOCKED', x + 82, y + 26);
+  ctx.fillStyle = '#ffffff'; ctx.font = `900 20px ${FONT}`;
+  ctx.fillText(toast.title, x + 82, y + 50);
+  ctx.fillStyle = '#cfe6f7'; ctx.font = `600 13px ${FONT}`;
+  ctx.fillText(toast.desc, x + 82, y + 68);
   ctx.restore();
 }
 
@@ -400,7 +469,22 @@ function drawScoreboard(ctx, game, now) {
   ctx.fillStyle = title; ctx.font = `900 30px ${DISPLAY}`;
   ctx.fillText('AURORA HAMMER CURLING', 66, 80);
   ctx.fillStyle = '#9fc6e8'; ctx.font = `700 15px ${FONT}`;
-  ctx.fillText(`${STONES_PER_END} stones each · ${TOTAL_ENDS} ends · closest to the button scores`, 68, 106);
+  const opp = OPPONENTS[Math.min(game.stage || 0, OPPONENTS.length - 1)];
+  const stageLine = game.mode === 'hotseat'
+    ? '👥 2P HOTSEAT · red vs teal'
+    : game.mode === 'quick'
+      ? `⚡ QUICK MATCH vs ${opp.name}`
+      : `🏆 ${opp.stage} vs ${opp.name} · ${opp.title}`;
+  ctx.fillText(stageLine, 68, 106);
+  // Ice report chip: conditions change every end and bend every plan.
+  if (game.ice) {
+    ctx.fillStyle = 'rgba(127,227,242,0.16)';
+    roundRect(ctx, 466, 88, 196, 28, 14); ctx.fill();
+    ctx.strokeStyle = 'rgba(127,227,242,0.7)'; ctx.lineWidth = 1.6; ctx.stroke();
+    ctx.fillStyle = '#bdf3ff'; ctx.font = `900 13px ${FONT}`; ctx.textAlign = 'center';
+    ctx.fillText(`❄ ${game.ice.label}`, 564, 107);
+    ctx.textAlign = 'left';
+  }
 
   // End pips in the middle.
   ctx.textAlign = 'center';
@@ -431,7 +515,10 @@ function drawTeamCard(ctx, game, teamId, x, now) {
   ctx.beginPath(); ctx.arc(x + 22, 72, 10, 0, Math.PI * 2); ctx.fill();
   ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2; ctx.stroke();
   ctx.fillStyle = '#ffffff'; ctx.font = `900 20px ${DISPLAY}`;
-  ctx.fillText(team.name, x + 40, 79);
+  const displayName = teamId === 'rival'
+    ? (game.mode === 'hotseat' ? 'PLAYER 2' : OPPONENTS[Math.min(game.stage || 0, OPPONENTS.length - 1)].name)
+    : (game.mode === 'hotseat' ? 'PLAYER 1' : team.name);
+  ctx.fillText(displayName, x + 40, 79);
   if (game.hammer === teamId) {
     const bob = Math.sin(now / 380) * 1.6;
     ctx.fillStyle = '#f2b234';
@@ -552,28 +639,57 @@ function overlay(ctx) {
   ctx.textAlign = 'center';
 }
 
-function drawTitle(ctx, now) {
+function drawTitle(ctx, game, now) {
   overlay(ctx);
   ctx.fillStyle = '#7fe3f2'; ctx.font = `900 19px ${FONT}`;
-  ctx.fillText('★  A U R O R A   C U R L I N G   C L U B  ★', 640, 222);
+  ctx.fillText('★  A U R O R A   C U R L I N G   C L U B  ★', 640, 214);
   const title = ctx.createLinearGradient(400, 0, 880, 0);
   title.addColorStop(0, '#7fe3f2'); title.addColorStop(0.5, '#ffffff'); title.addColorStop(1, '#f2b234');
-  ctx.fillStyle = title; ctx.font = `900 58px ${DISPLAY}`;
-  ctx.fillText('HAMMER & HOUSE', 640, 286);
-  ctx.fillStyle = '#cfe6f7'; ctx.font = `600 20px ${FONT}`;
-  ctx.fillText('Four ends against the rival skip. Draw, guard, take out —', 640, 334);
-  ctx.fillText('read the skip’s call, mind the shot rock, sweep it home.', 640, 364);
-  // Mini house motif.
-  drawStoneBody(ctx, 560, 424, TEAMS.player, 0.5, 3);
-  drawStoneBody(ctx, 640, 424, TEAMS.rival, 2.2, 5);
-  drawStoneBody(ctx, 720, 424, TEAMS.player, 1.1, 7);
-  const bob = Math.sin(now / 360) * 3;
-  ctx.fillStyle = '#f2b234';
-  roundRect(ctx, 470, 462 + bob, 340, 48, 24); ctx.fill();
-  ctx.fillStyle = '#3a2a05'; ctx.font = `900 24px ${DISPLAY}`;
-  ctx.fillText('▶  CLICK TO PLAY', 640, 495 + bob);
+  ctx.fillStyle = title; ctx.font = `900 54px ${DISPLAY}`;
+  ctx.fillText('HAMMER & HOUSE', 640, 272);
+  ctx.fillStyle = '#cfe6f7'; ctx.font = `600 19px ${FONT}`;
+  ctx.fillText('Climb the Northern Lights Classic: three skips, changing ice,', 640, 306);
+  ctx.fillText('slow-mo replays and badges for the shots that matter.', 640, 332);
+  // Tournament ladder: beaten skips dim, the next one glows.
+  OPPONENTS.forEach((opp, i) => {
+    const x = 408 + i * 168, y = 352;
+    const beaten = i < (game.stage || 0) || game.champion;
+    const next = i === (game.stage || 0) && !game.champion;
+    ctx.save();
+    ctx.globalAlpha = beaten ? 0.45 : 1;
+    ctx.fillStyle = next ? 'rgba(242,178,52,0.22)' : 'rgba(255,255,255,0.07)';
+    roundRect(ctx, x, y, 152, 76, 14); ctx.fill();
+    ctx.strokeStyle = next ? '#f2b234' : 'rgba(255,255,255,0.25)';
+    ctx.lineWidth = next ? 2.8 : 1.6; ctx.stroke();
+    ctx.fillStyle = opp.color;
+    ctx.beginPath(); ctx.arc(x + 76, y + 26, 15, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = '#ffffff'; ctx.font = `900 17px ${DISPLAY}`;
+    ctx.fillText(beaten ? `${opp.name} ✓` : opp.name, x + 76, y + 58);
+    ctx.fillStyle = '#9fc6e8'; ctx.font = `800 11px ${FONT}`;
+    ctx.fillText(opp.stage, x + 76, y + 72);
+    ctx.restore();
+    if (i < OPPONENTS.length - 1) {
+      ctx.fillStyle = '#7fe3f2'; ctx.font = `900 22px ${FONT}`;
+      ctx.fillText('›', x + 160, y + 46);
+    }
+  });
+  // Three mode buttons.
+  const bob = Math.sin(now / 360) * 2;
+  const buttons = [
+    ['🏆 TOURNAMENT', 356, '#f2b234', '#3a2a05'],
+    ['⚡ QUICK MATCH', 556, 'rgba(255,255,255,0.14)', '#ffffff'],
+    ['👥 2P HOTSEAT', 776, 'rgba(255,255,255,0.14)', '#ffffff'],
+  ];
+  for (const [label, x, fill, ink] of buttons) {
+    ctx.fillStyle = fill;
+    roundRect(ctx, x, 452 + (label.includes('TOURNAMENT') ? bob : 0), 188, 52, 26); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.lineWidth = 1.8; ctx.stroke();
+    ctx.fillStyle = ink; ctx.font = `900 18px ${DISPLAY}`;
+    ctx.fillText(label, x + 94, 485 + (label.includes('TOURNAMENT') ? bob : 0));
+  }
   ctx.fillStyle = '#9fc6e8'; ctx.font = `600 15px ${FONT}`;
-  ctx.fillText('Mouse aims · hold & release sets weight · Q / E turn · hold Space to sweep', 640, 540);
+  ctx.fillText('Mouse aims · hold & release sets weight · Q / E turn · hold Space to sweep · V slow-mo replay', 640, 540);
 }
 
 function drawScoreTable(ctx, game, cy) {
@@ -587,7 +703,10 @@ function drawScoreTable(ctx, game, cy) {
   for (const [row, teamId] of [[0, 'player'], [1, 'rival']]) {
     const y = cy + 30 + row * 30;
     ctx.fillStyle = TEAMS[teamId].color; ctx.font = `900 16px ${FONT}`;
-    ctx.fillText(TEAMS[teamId].name, x + 30, y);
+    const rowName = teamId === 'rival'
+      ? (game.mode === 'hotseat' ? 'P2' : OPPONENTS[Math.min(game.stage || 0, OPPONENTS.length - 1)].name)
+      : (game.mode === 'hotseat' ? 'P1' : 'YOU');
+    ctx.fillText(rowName, x + 30, y);
     ctx.fillStyle = '#ffffff';
     for (let i = 0; i < TOTAL_ENDS; i++) {
       const entry = ends[i];
@@ -619,13 +738,37 @@ function drawMatchEnd(ctx, game) {
   overlay(ctx);
   const won = game.score.player > game.score.rival;
   const tied = game.score.player === game.score.rival;
+  const opp = OPPONENTS[Math.min(game.stage || 0, OPPONENTS.length - 1)];
   ctx.fillStyle = '#7fe3f2'; ctx.font = `900 19px ${FONT}`;
-  ctx.fillText('🏆  MATCH COMPLETE  🏆', 640, 226);
-  ctx.fillStyle = '#ffffff'; ctx.font = `900 50px ${DISPLAY}`;
-  ctx.fillText(tied ? 'Honours even!' : won ? 'You win the match!' : 'Rival takes the match', 640, 290);
-  drawScoreTable(ctx, game, 344);
-  ctx.fillStyle = '#f2b234'; ctx.font = `900 24px ${DISPLAY}`;
-  ctx.fillText('▶ Click or press R for a rematch', 640, 520);
+  ctx.fillText(game.mode === 'tournament'
+    ? `🏆  NORTHERN LIGHTS CLASSIC · ${game.champion && won ? 'GRAND FINAL' : opp.stage}  🏆`
+    : '🏆  MATCH COMPLETE  🏆', 640, 216);
+  ctx.fillStyle = '#ffffff'; ctx.font = `900 46px ${DISPLAY}`;
+  const headline = game.mode === 'hotseat'
+    ? (tied ? 'Honours even!' : won ? 'Player 1 wins!' : 'Player 2 wins!')
+    : tied ? 'Honours even!'
+      : won ? (game.champion ? '👑 NORTHERN CHAMPION!' : `You beat ${game.advanced ? OPPONENTS[game.stage - 1].name : opp.name}!`)
+        : `${opp.name} takes the match`;
+  ctx.fillText(headline, 640, 272);
+  drawScoreTable(ctx, game, 318);
+  // Match report: the numbers behind the result, plus badges earned.
+  const s = game.stats || { playerShots: 0, playerInHouse: 0, takeouts: 0, steals: 0, bestEnd: 0 };
+  const pct = s.playerShots ? Math.round(100 * s.playerInHouse / s.playerShots) : 0;
+  ctx.fillStyle = '#cfe6f7'; ctx.font = `700 17px ${FONT}`;
+  if (game.mode !== 'hotseat') {
+    ctx.fillText(`📊 In the house ${pct}% · take-outs ${s.takeouts} · steals ${s.steals} · best end ${s.bestEnd}`, 640, 446);
+  }
+  const badges = [...(game.achievements || [])];
+  if (badges.length) {
+    ctx.fillStyle = '#f2b234'; ctx.font = `900 15px ${FONT}`;
+    ctx.fillText(`★ BADGES (${badges.length})`, 640, 478);
+    ctx.font = '26px sans-serif';
+    ctx.fillText(badges.map((b) => ({ button: '🎯', takeout: '💥', double: '💥💥', steal: '🥷', bigend: '🔥', hammerhero: '🔨', champion: '🏆' }[b] || '★')).join('  '), 640, 508);
+  }
+  ctx.fillStyle = '#f2b234'; ctx.font = `900 23px ${DISPLAY}`;
+  ctx.fillText(game.mode === 'tournament' && game.advanced
+    ? `▶ Click to face ${opp.name} in the ${opp.stage}`
+    : '▶ Click or press R for a rematch · V replay', 640, 544);
 }
 
 function drawConfetti(ctx, game) {

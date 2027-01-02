@@ -70,6 +70,42 @@ export class RinkAudio {
     });
   }
 
+  // Crowd swell for a big end or a take-out: filtered noise that rises
+  // and falls like a gallery gasping, then applauding.
+  cheer(big = false) {
+    if (!this.ctx || this.muted) return;
+    const ctx = this.ctx;
+    const buffer = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    const source = ctx.createBufferSource(); source.buffer = buffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass'; filter.frequency.value = 900; filter.Q.value = 0.6;
+    const gain = ctx.createGain();
+    const t = ctx.currentTime;
+    gain.gain.setValueAtTime(0.001, t);
+    gain.gain.exponentialRampToValueAtTime(big ? 0.22 : 0.12, t + 0.25);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + (big ? 2.0 : 1.2));
+    source.connect(filter).connect(gain).connect(ctx.destination);
+    source.start(); source.stop(t + 2.1);
+  }
+
+  // Achievement unlocked: a bright three-note badge ding.
+  fanfare() {
+    if (!this.ctx || this.muted) return;
+    const ctx = this.ctx;
+    [784, 988, 1319].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const at = ctx.currentTime + i * 0.11;
+      osc.type = 'triangle'; osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.14, at);
+      gain.gain.exponentialRampToValueAtTime(0.001, at + 0.5);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(at); osc.stop(at + 0.55);
+    });
+  }
+
   toggleMute() {
     this.muted = !this.muted;
     if (this.muted) { this.setRumble(0); this.setSweep(false); }

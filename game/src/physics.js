@@ -3,6 +3,18 @@ import { HOUSE, SHEET, STONE_RADIUS, THROW, distance } from './config.js';
 
 let nextStoneId = 1;
 
+// Live ice conditions for the current end (see ICE_PRESETS in config.js).
+// Pebble also wears as stones travel: worn paths run a touch faster, so a
+// line that worked in end 1 is not quite the same line in end 4.
+let ice = { friction: 1, curl: 1 };
+let wear = 0;
+export function setIceConditions(preset) {
+  ice = { friction: preset.friction, curl: preset.curl };
+  wear = 0;
+}
+export const iceWear = () => wear;
+const liveFriction = () => THROW.friction * ice.friction * (1 - wear * 0.05);
+
 export function makeStone(team, x, y) {
   return {
     id: nextStoneId++, team, x, y, vx: 0, vy: 0,
@@ -34,14 +46,15 @@ export function stepStones(stones, active, sweeping, dt, onCollide) {
     if (speed <= THROW.stopSpeed) { stopStone(stone); continue; }
     const ux = stone.vx / speed, uy = stone.vy / speed;
     const isActive = stone === active;
-    const friction = THROW.friction * (isActive && sweeping ? THROW.sweptFriction : 1);
+    const friction = liveFriction() * (isActive && sweeping ? THROW.sweptFriction : 1);
     // Curl grows as the stone slows: late movement is the soul of the sport.
-    let curl = stone.spin * Math.min(17, 1050 / (speed + 90));
+    let curl = stone.spin * ice.curl * Math.min(17, 1050 / (speed + 90));
     if (isActive && sweeping) curl *= THROW.sweptCurl;
     stone.vx += (-ux * friction - uy * curl) * dt;
     stone.vy += (-uy * friction + ux * curl) * dt;
     stone.x += stone.vx * dt;
     stone.y += stone.vy * dt;
+    if (isActive) wear = Math.min(1, wear + speed * dt / 26000);
     stone.angle += stone.spin * dt * 0.9;
     if (isActive) {
       stone.trail.push({ x: stone.x, y: stone.y });
@@ -127,20 +140,20 @@ export function previewPath(angle, speed, spin) {
   const points = [];
   let x = SHEET.hackX, y = SHEET.centerY;
   let vx = Math.cos(angle) * speed, vy = Math.sin(angle) * speed;
-  const dt = 1 / 30;
-  for (let step = 0; step < 240; step++) {
+  const dt = 1 / 120;
+  for (let step = 0; step < 1200; step++) {
     const v = Math.hypot(vx, vy);
     if (v <= THROW.stopSpeed) break;
     const ux = vx / v, uy = vy / v;
-    const curl = spin * Math.min(17, 1050 / (v + 90));
-    vx += (-ux * THROW.friction - uy * curl) * dt;
-    vy += (-uy * THROW.friction + ux * curl) * dt;
+    const curl = spin * ice.curl * Math.min(17, 1050 / (v + 90));
+    vx += (-ux * liveFriction() - uy * curl) * dt;
+    vy += (-uy * liveFriction() + ux * curl) * dt;
     x += vx * dt; y += vy * dt;
-    if (step % 3 === 0) points.push({ x, y });
+    if (step % 10 === 0) points.push({ x, y });
     if (x > SHEET.right || y < SHEET.top || y > SHEET.bottom) break;
   }
   return { points, restX: x, restY: y };
 }
 
 // Speed that stops a stone at a chosen distance (draw weight helper for AI).
-export const speedForDistance = (dist) => Math.sqrt(2 * THROW.friction * Math.max(40, dist));
+export const speedForDistance = (dist) => Math.sqrt(2 * liveFriction() * Math.max(40, dist));

@@ -1,8 +1,8 @@
 // Aurora Hammer Curling: match flow, input and the main loop.
 // You skip the red stones against a rival skip over four ends; the hammer
 // (last stone) passes to the team that did not score.
-import { HOUSE, SHEET, STONES_PER_END, THROW, TOTAL_ENDS, VIEW, clamp, distance, otherTeam } from './config.js';
-import { anyMoving, inHouse, launchStone, liveStones, makeStone, previewPath, scoreEnd, stepStones, stoneSpeed } from './physics.js';
+import { HOUSE, ICE_PRESETS, OPPONENTS, SHEET, STONES_PER_END, THROW, TOTAL_ENDS, VIEW, clamp, distance, otherTeam } from './config.js';
+import { anyMoving, iceWear, inHouse, launchStone, liveStones, makeStone, previewPath, scoreEnd, setIceConditions, stepStones, stoneSpeed } from './physics.js';
 import { planRivalShot } from './ai.js';
 import { RinkAudio } from './audio.js';
 import { drawScene } from './render.js';
@@ -21,6 +21,14 @@ const game = {
   hint: 'Mouse aims · hold & release sets weight · Q / E turn · hold Space to sweep',
   banner: null, lastEndResult: null, rivalPlan: null, rivalTimer: 0,
   endScores: [], shotCall: null, confetti: [],
+  // Modes: 'tournament' climbs the ladder, 'quick' is one match vs the pro,
+  // 'hotseat' is two humans sharing the mouse, stone about.
+  mode: 'tournament', stage: 0, champion: false,
+  ice: ICE_PRESETS[1],
+  achievements: new Set(), toast: null, toastQueue: [],
+  stats: { playerShots: 0, playerInHouse: 0, takeouts: 0, steals: 0, bestEnd: 0 },
+  shotFlags: { collisions: 0, rivalRemovedBefore: 0 },
+  replay: null, lastReplay: null, returnState: null,
   frozen: false, mouse: { x: 900, y: SHEET.centerY, down: false, speed: 0 },
   keys: new Set(),
 };
@@ -30,10 +38,35 @@ function turnOrder() {
   return Array.from({ length: STONES_PER_END * 2 }, (_, i) => (i % 2 === 0 ? first : game.hammer));
 }
 
-function startMatch() {
+export const opponent = () => OPPONENTS[Math.min(game.stage, OPPONENTS.length - 1)];
+const humanTurn = () => game.turnTeam === 'player' || game.mode === 'hotseat';
+const rivalName = () => (game.mode === 'hotseat' ? 'PLAYER 2' : opponent().name);
+
+// Achievements pop a badge toast and stay listed on the match-end card.
+const BADGES = {
+  button: ['🎯', 'BUTTON SHOT', 'Parked one on the button'],
+  takeout: ['💥', 'TAKE-OUT!', 'Removed a counting stone'],
+  double: ['💥💥', 'DOUBLE TAKE-OUT', 'Two rival stones gone in one shot'],
+  steal: ['🥷', 'THE STEAL', 'Scored without the hammer'],
+  bigend: ['🔥', 'BIG END', 'Scored 3+ in one end'],
+  hammerhero: ['🔨', 'HAMMER HERO', 'Scored with the last stone'],
+  champion: ['🏆', 'NORTHERN CHAMPION', 'Won the Grand Final'],
+};
+function unlock(id) {
+  if (game.achievements.has(id) || !BADGES[id]) return;
+  game.achievements.add(id);
+  game.toastQueue.push({ id, icon: BADGES[id][0], title: BADGES[id][1], desc: BADGES[id][2], life: 3.4 });
+  audio.fanfare();
+}
+
+function startMatch(mode = game.mode) {
+  game.mode = mode;
+  if (mode === 'quick') game.stage = 1;
   game.score = { player: 0, rival: 0 };
   game.endScores = [];
   game.confetti = [];
+  game.lastReplay = null;
+  game.stats = { playerShots: 0, playerInHouse: 0, takeouts: 0, steals: 0, bestEnd: 0 };
   game.end = 1;
   game.hammer = Math.random() < 0.5 ? 'player' : 'rival';
   startEnd();
@@ -45,7 +78,10 @@ function startEnd() {
   game.particles = [];
   game.turnIndex = 0;
   game.stonesLeft = { player: STONES_PER_END, rival: STONES_PER_END };
-  showBanner(`End ${game.end} — ${game.hammer === 'player' ? 'you hold' : 'rival holds'} the hammer 🔨`);
+  // Fresh sheet each end: the ice report is part of the tactics now.
+  game.ice = ICE_PRESETS[Math.floor(Math.random() * ICE_PRESETS.length)];
+  setIceConditions(game.ice);
+  showBanner(`End ${game.end} · ${game.ice.label} — ${game.ice.note} · ${game.hammer === 'player' ? 'you hold' : rivalName() + ' holds'} the hammer 🔨`);
   beginTurn();
 }
 
@@ -88,19 +124,22 @@ function beginTurn() {
   game.sweeping = false;
   game.brushTrail = [];
   game.shotCall = skipCall(game.turnTeam);
-  if (game.turnTeam === 'player') {
+  if (humanTurn()) {
     game.state = 'aim';
     game.power = 0.5; game.angle = 0;
-    const last = game.stonesLeft.player === 1;
-    game.message = last && game.hammer === 'player'
-      ? 'Your hammer stone — make it count!'
-      : 'Your stone: aim with the mouse';
-    game.hint = 'Hold mouse / Space to charge weight, release to deliver · Q / E set the turn';
+    const who = game.mode === 'hotseat'
+      ? (game.turnTeam === 'player' ? 'Player 1 (red)' : 'Player 2 (teal)')
+      : 'Your';
+    const last = game.stonesLeft[game.turnTeam] === 1;
+    game.message = last && game.hammer === game.turnTeam
+      ? `${who} hammer stone — make it count!`
+      : `${who} stone: aim with the mouse`;
+    game.hint = 'Hold mouse / Space to charge weight, release to deliver · Q / E set the turn · V replays the last shot';
   } else {
     game.state = 'rivalAim';
     game.rivalTimer = 1.5;
-    game.rivalPlan = planRivalShot(game.stones, game.stonesLeft.rival, game.hammer === 'rival');
-    game.message = game.rivalPlan.label + '…';
+    game.rivalPlan = planRivalShot(game.stones, game.stonesLeft.rival, game.hammer === 'rival', opponent().skill);
+    game.message = `${opponent().name}: ${game.rivalPlan.label.replace('Rival ', '')}…`;
     game.hint = 'Watch the line — you will sweep your own stones, not theirs';
   }
 }
@@ -109,23 +148,67 @@ function deliver(angle, speed, spin) {
   launchStone(game.activeStone, angle, speed, spin);
   game.stonesLeft[game.turnTeam]--;
   game.state = 'sliding';
-  game.message = game.turnTeam === 'player'
+  // Record every frame of the shot for the slow-motion replay (V key).
+  game.replay = { frames: [], team: game.turnTeam, call: game.shotCall, t: 0 };
+  game.shotFlags = {
+    collisions: 0,
+    rivalRemovedBefore: game.stones.filter((s) => s.team !== game.turnTeam && s.removed).length,
+    wasHammerStone: game.stonesLeft[game.turnTeam] === 0 && game.hammer === game.turnTeam,
+  };
+  if (game.turnTeam === 'player') game.stats.playerShots++;
+  game.message = humanTurn()
     ? 'Away she goes — sweep to carry it farther!'
-    : 'Rival stone sliding…';
-  game.hint = game.turnTeam === 'player'
+    : `${opponent().name}'s stone sliding…`;
+  game.hint = humanTurn()
     ? 'Hold Space / mouse (or scrub the mouse) to sweep: less friction, straighter line'
     : 'Sweeping bends the line and adds distance — the rival knows it too';
+}
+
+function recordFrame() {
+  if (!game.replay) return;
+  game.replay.frames.push({
+    stones: game.stones.filter((s) => !s.removed).map((s) => ({
+      team: s.team, x: s.x, y: s.y, angle: s.angle, moving: s.moving,
+      vx: s.vx, vy: s.vy, id: s.id, active: s === game.activeStone,
+    })),
+    sweeping: game.sweeping,
+    trail: game.brushTrail.slice(-70).map((p) => ({ x: p.x, y: p.y })),
+  });
 }
 
 function finishTurn() {
   audio.setRumble(0); audio.setSweep(false);
   game.sweeping = false;
+  if (game.replay && game.replay.frames.length > 20) game.lastReplay = game.replay;
+  game.replay = null;
+  // Shot review: badges and stats for the stone just delivered.
+  const stone = game.activeStone;
+  if (stone && game.turnTeam === 'player' && game.mode !== 'hotseat') {
+    if (!stone.removed && inHouse(stone)) {
+      game.stats.playerInHouse++;
+      if (distance(stone.x, stone.y, HOUSE.x, HOUSE.y) < 26) unlock('button');
+    }
+    const removedNow = game.stones.filter((s) => s.team === 'rival' && s.removed).length;
+    const takenOut = removedNow - game.shotFlags.rivalRemovedBefore;
+    if (takenOut >= 1 && game.shotFlags.collisions > 0) {
+      game.stats.takeouts += takenOut;
+      unlock(takenOut >= 2 ? 'double' : 'takeout');
+      audio.cheer(takenOut >= 2);
+    }
+  }
   game.turnIndex++;
   if (game.turnIndex < STONES_PER_END * 2) { beginTurn(); return; }
   const result = scoreEnd(game.stones);
   game.lastEndResult = result;
   game.endScores.push(result);
-  if (result.team === 'player') celebrate(result.points >= 3 ? 190 : 120);
+  if (result.team === 'player' && game.mode !== 'hotseat') {
+    celebrate(result.points >= 3 ? 190 : 120);
+    if (result.points >= 3) unlock('bigend');
+    if (game.hammer === 'rival') { game.stats.steals++; unlock('steal'); }
+    if (game.hammer === 'player') unlock('hammerhero');
+    game.stats.bestEnd = Math.max(game.stats.bestEnd, result.points);
+    audio.cheer(result.points >= 3);
+  }
   if (result.team) {
     game.score[result.team] += result.points;
     game.hammer = otherTeam(result.team);
@@ -134,10 +217,19 @@ function finishTurn() {
   game.end++;
   game.activeStone = null;
   if (game.end > TOTAL_ENDS) {
-    if (game.score.player > game.score.rival) celebrate(260);
+    const won = game.score.player > game.score.rival;
+    if (won) celebrate(260);
+    // Tournament: a win climbs the ladder, the final win takes the trophy.
+    game.advanced = false;
+    if (game.mode === 'tournament' && won) {
+      if (game.stage >= OPPONENTS.length - 1) { game.champion = true; unlock('champion'); }
+      else { game.stage++; game.advanced = true; }
+    }
     game.state = 'matchEnd';
     game.message = 'Match complete';
-    game.hint = 'Press R or click for a rematch';
+    game.hint = game.mode === 'tournament' && game.advanced
+      ? `Click to face ${opponent().name} in the ${opponent().stage.toLowerCase()}`
+      : 'Press R or click for a rematch · V replays the last shot';
   } else {
     game.state = 'endSummary';
     game.message = `End ${game.end - 1} scored`;
@@ -150,7 +242,7 @@ function showBanner(text) { game.banner = { text, life: 2.6 }; }
 function updateSweeping(dt) {
   const stone = game.activeStone;
   if (!stone || !stone.moving) { game.sweeping = false; return; }
-  if (game.turnTeam === 'player') {
+  if (humanTurn()) {
     game.sweeping = game.keys.has(' ') || game.mouse.down || game.mouse.speed > 900;
   } else {
     const plan = game.rivalPlan;
@@ -192,6 +284,17 @@ function update(dt) {
     p.rot += p.vr * dt; p.life -= dt * 0.55;
   }
   game.confetti = game.confetti.filter((p) => p.life > 0 && p.y < VIEW.height + 30);
+  if (!game.toast && game.toastQueue.length) game.toast = game.toastQueue.shift();
+  if (game.toast) {
+    game.toast.life -= dt;
+    if (game.toast.life <= 0) game.toast = null;
+  }
+  if (game.state === 'replay' && game.replay) {
+    // Slow motion: a quarter speed, so the curl and the contact read clearly.
+    game.replay.t += dt * 0.28 * 60;
+    if (game.replay.t >= game.replay.frames.length - 1) endReplay();
+    return;
+  }
   if (game.state === 'aim' || game.state === 'charge') {
     if (game.state === 'charge') {
       game.power += game.chargeDir * dt * 0.85;
@@ -214,11 +317,26 @@ function update(dt) {
     const steps = 4;
     for (let i = 0; i < steps; i++) {
       stepStones(game.stones, game.activeStone, game.sweeping, dt / steps,
-        (strength) => audio.clack(strength));
+        (strength) => { audio.clack(strength); game.shotFlags.collisions++; });
     }
+    recordFrame();
     if (!anyMoving(game.stones)) finishTurn();
   }
   game.mouse.speed *= 0.82;
+}
+
+// ---- Slow-motion replay -----------------------------------------------------
+function startReplay() {
+  if (!game.lastReplay || game.state === 'sliding' || game.state === 'replay') return;
+  game.returnState = game.state;
+  game.replay = { ...game.lastReplay, t: 0 };
+  game.state = 'replay';
+  game.message = '🎬 Slow-motion replay';
+  game.hint = 'Click or press Esc to return';
+}
+function endReplay() {
+  game.state = game.returnState || 'aim';
+  game.replay = null;
 }
 
 // ---- Input ---------------------------------------------------------------
@@ -243,9 +361,17 @@ canvas.addEventListener('pointermove', (event) => {
 canvas.addEventListener('pointerdown', (event) => {
   audio.unlock();
   game.mouse.down = true;
-  if (game.state === 'title') startMatch();
-  else if (game.state === 'endSummary') startEnd();
-  else if (game.state === 'matchEnd') startMatch();
+  const pos = pointerPosition(event);
+  if (game.state === 'replay') endReplay();
+  else if (game.state === 'title') {
+    // Three mode buttons across the title card (see drawTitle).
+    if (pos.y > 452 && pos.y < 516) {
+      if (pos.x < 545) startMatch('tournament');
+      else if (pos.x < 765) startMatch('quick');
+      else startMatch('hotseat');
+    } else startMatch('tournament');
+  } else if (game.state === 'endSummary') startEnd();
+  else if (game.state === 'matchEnd') startMatch(game.mode);
   else if (game.state === 'aim') { game.state = 'charge'; game.chargeDir = 1; }
   event.preventDefault();
 });
@@ -271,7 +397,9 @@ window.addEventListener('keydown', (event) => {
   if (key === ' ') event.preventDefault();
   game.keys.add(key);
   if (key === 'm') game.hint = audio.toggleMute() ? 'Sound off (M to unmute)' : 'Sound on';
-  if (key === 'r' && game.state !== 'title') startMatch();
+  if (key === 'v') startReplay();
+  if (key === 'escape' && game.state === 'replay') endReplay();
+  if (key === 'r' && game.state !== 'title') startMatch(game.mode);
   if (key === 'enter') {
     if (game.state === 'title' || game.state === 'matchEnd') startMatch();
     else if (game.state === 'endSummary') startEnd();
@@ -314,6 +442,10 @@ function placeStone(team, x, y, angle = 0.6) {
 function setupShot(name) {
   game.frozen = true;
   if (name === 'cover') {
+    game.mode = 'tournament'; game.stage = 1; // semi-final vs Björn
+    game.ice = ICE_PRESETS[0]; setIceConditions(game.ice);
+    game.achievements = new Set(['takeout', 'steal']);
+    game.toast = { icon: '💥', title: 'TAKE-OUT!', desc: 'Removed a counting stone', life: 3.0 };
     game.state = 'sliding'; game.end = 3; game.hammer = 'player';
     game.score = { player: 5, rival: 4 };
     game.stonesLeft = { player: 1, rival: 0 };
@@ -344,6 +476,8 @@ function setupShot(name) {
     game.message = 'Sweep! Carry the hammer stone to the button';
     game.hint = 'Hold Space / mouse to sweep: less friction, straighter line, more distance';
   } else if (name === 'aim') {
+    game.mode = 'tournament'; game.stage = 2; // grand final vs Aurora
+    game.ice = ICE_PRESETS[3]; setIceConditions(game.ice);
     game.state = 'aim'; game.end = 2; game.hammer = 'rival';
     game.score = { player: 2, rival: 3 };
     game.endScores = [{ team: 'rival', points: 3 }];
@@ -384,26 +518,50 @@ function setupShot(name) {
         vx: 0, vy: 0, r: 1.6 + Math.random() * 2.8, life: 0.45 + Math.random() * 0.5,
       });
     }
-    showBanner('💥 Rival calls the take-out!');
-    game.message = 'Final end, all square — the take-out decides it';
-    game.hint = 'Take-outs and draws are both worth playing: weight is everything';
+    game.mode = 'tournament'; game.stage = 1;
+    game.ice = ICE_PRESETS[2]; setIceConditions(game.ice);
+    // Freeze inside the slow-motion replay of that take-out, mid-contact run.
+    const base = game.stones.filter((s) => s !== active).map((s) => ({
+      team: s.team, x: s.x, y: s.y, angle: s.angle, moving: false, vx: 0, vy: 0, id: s.id, active: false,
+    }));
+    const frames = [];
+    for (let i = 0; i < 120; i++) {
+      const t = i / 119;
+      frames.push({
+        stones: [...base, {
+          team: 'rival', x: 560 + t * 342, y: 398 - t * 50, angle: 2.9 + t * 2,
+          moving: true, vx: 330, vy: 26, id: active.id, active: true,
+        }],
+        sweeping: true,
+        trail: game.brushTrail.slice(0, Math.max(2, Math.floor(t * game.brushTrail.length))),
+      });
+    }
+    game.replay = { frames, team: 'rival', call: 'TAKE OUT SHOT ROCK!', t: 92 };
+    game.state = 'replay'; game.returnState = 'sliding';
+    game.message = '🎬 Slow-motion replay — the take-out that decides it';
+    game.hint = 'Every shot is recorded: press V after any delivery to watch it back at ×0.28';
   } else if (name === 'score') {
-    game.state = 'endSummary'; game.end = 4; game.hammer = 'player';
-    game.score = { player: 7, rival: 5 };
+    game.mode = 'tournament'; game.stage = 2; game.champion = true;
+    game.ice = ICE_PRESETS[1]; setIceConditions(game.ice);
+    game.state = 'matchEnd'; game.end = 5; game.hammer = 'player';
+    game.score = { player: 8, rival: 5 };
     game.stonesLeft = { player: 0, rival: 0 };
-    game.lastEndResult = { team: 'player', points: 2 };
+    game.lastEndResult = { team: 'player', points: 3 };
     game.endScores = [
-      { team: 'player', points: 3 }, { team: 'rival', points: 4 }, { team: 'player', points: 2 },
+      { team: 'player', points: 3 }, { team: 'rival', points: 4 },
+      { team: 'player', points: 2 }, { team: 'player', points: 3 },
     ];
     game.shotCall = 'FREEZE ON SHOT ROCK';
-    celebrate(170);
+    game.achievements = new Set(['button', 'takeout', 'steal', 'bigend', 'hammerhero', 'champion']);
+    game.stats = { playerShots: 24, playerInHouse: 15, takeouts: 4, steals: 1, bestEnd: 3 };
+    celebrate(190);
     for (const p of game.confetti) { p.y = 130 + Math.random() * 430; p.life = 2.5; }
     placeStone('player', HOUSE.x - 12, HOUSE.y + 14, 0.7);
     placeStone('player', HOUSE.x + 44, HOUSE.y - 38, 2.2);
     placeStone('rival', HOUSE.x - 66, HOUSE.y - 54, 1.4);
     placeStone('rival', 866, 452, 2.9);
-    game.message = 'End 3 scored';
-    game.hint = 'Click to start the next end';
+    game.message = 'Match complete';
+    game.hint = 'Press R or click for a rematch · V replays the last shot';
   }
 }
 
